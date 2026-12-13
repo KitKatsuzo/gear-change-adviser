@@ -55,7 +55,7 @@
     <span class="chip" id="cGps">GPS</span>
     <span class="chip" id="cRun">停止中</span>
   </div>
-  <div class="warn" id="demoBanner">デモ版です。センサーにはつながりません。下の「シミュレーション再生」で、仮想ライダーがコースを走る様子を見られます。</div>
+  <div class="warn" id="demoBanner">Claude のリンクで開いています。センサー（Bluetooth）は使えますが、GPS は使えないため、速度は速度センサーかパワーメーターから取ります。勾配は表示されません。</div>
   <div class="warn" id="warn"></div>
   <div class="warn" id="warnHidden">画面を消すと音声が止まります。走行中はこの画面を表示したままにしてください。</div>
 
@@ -95,8 +95,8 @@
       <label>許容幅 ±rpm <input type="number" id="sTol" min="3" max="20"></label>
       <label>外れてから指示するまで 秒 <input type="number" id="sHold" min="0" max="5" step="0.5"></label>
       <label>指示の最短間隔 秒 <input type="number" id="sCool" min="2" max="30"></label>
-      <label>先読み指示（勾配×パワー） <select id="sPro"><option value="1">オン</option><option value="0">オフ</option></select></label>
-      <div class="note">勾配が変わったとき、今のパワーで落ち着く速度を予測して、必要な段数をまとめて先に伝えます。パワーメーターがない場合は速度と勾配からパワーを推定します（精度は下がります）。</div>
+      <label>先読み指示 <select id="sPro"><option value="1">オン</option><option value="0">オフ</option></select></label>
+      <div class="note">坂や向かい風で踏む力（パワー÷ケイデンス）が急に変わった瞬間に、必要な段数をまとめて伝えます。パワーメーターがない場合は、ケイデンスの落ち方から2秒後を予測します。</div>
       <label>体重＋車体 kg <input type="number" id="sMass" min="40" max="150"></label>
       <label>クランク（歯数） <input type="text" id="sRings" inputmode="numeric" style="width:150px" placeholder="50-34"></label>
       <div class="note">例：50-34、52-36、53-39、フロントシングルなら 42、トリプルなら 50-39-30</div>
@@ -180,19 +180,52 @@ function combos(){
 const gearKey = g => g ? `${g.ring}×${g.cog}` : "--";
 
 let knownRing = null; // 0=一番大きいチェーンリング
-function detectGear(speed, cad){
-  if (!(speed > 2) || !(cad > 30)) return null;
-  const dev = speed / (cad/60);
+function nearestGear(dev){
   // たすき掛けはまず使わないので、ほぼ同じギア比なら普通の組み合わせを優先
   const all = combos().map(g => ({ g, err: Math.abs(g.dev - dev)/g.dev, score: Math.abs(g.dev - dev)/g.dev + (g.cross ? 0.04 : 0) }))
                       .sort((a,b) => a.score - b.score);
   if (all[0].err > 0.09) return null; // 惰性・変速中など
   if (knownRing !== null) {
     const same = all.find(x => x.g.ri === knownRing);
-    if (same && same.err < 0.06) return same.g;
+    if (same && same.score < 0.06) return same.g; // たすき掛けの組み合わせにはしがみつかない
   }
   knownRing = all[0].g.ri; markRing();
   return all[0].g;
+}
+const devErr = (g, dev) => Math.abs(g.dev - dev) / g.dev;
+const median = a => { if (!a.length) return null; const b = a.slice().sort((x,y)=>x-y); return b[Math.floor(b.length/2)]; };
+
+// センサーのブレで「隣のギア」と誤認識しないよう安定させる
+//  ・直近1.5秒のギア比の中央値で判定
+//  ・今のギアに十分近ければ判定を変えない
+//  ・別のギアと判定された状態が1秒続いたら、はじめて変速とみなす
+let devHist = [], stableGear = null, candGear = null, candSince = 0;
+function detectGear(now, speed, cad){
+  if (!(speed > 2) || !(cad > 30)) { devHist = []; candGear = null; return null; }
+  devHist.push([now, speed / (cad/60)]);
+  while (devHist.length && now - devHist[0][0] > 1500) devHist.shift();
+  const dev = median(devHist.map(x => x[1]));
+  // フロント変速を指示した直後は、指示したチェーンリングに変えたとみなせるか確認する
+  if (lastAdvice && now - lastSpoke < 12000 && lastAdvice.rec.ri !== knownRing &&
+      combos().some(g => g.ri === lastAdvice.rec.ri && !g.cross && devErr(g, dev) < 0.04)) { knownRing = lastAdvice.rec.ri; markRing(); }
+  const raw = nearestGear(dev);
+  if (stableGear && combos().every(g => g.ri !== stableGear.ri || g.ci !== stableGear.ci)) stableGear = null; // 設定変更
+  if (!raw) return stableGear && devErr(stableGear, dev) < 0.09 ? stableGear : null;
+  if (!stableGear) { stableGear = raw; return stableGear; }
+  if (gearKey(raw) === gearKey(stableGear) || devErr(stableGear, dev) < 0.035) { candGear = null; return stableGear; }
+  if (!candGear || gearKey(candGear) !== gearKey(raw)) { candGear = raw; candSince = now; }
+  if (now - candSince >= 1000) { stableGear = raw; candGear = null; }
+  return stableGear;
+}
+// 目標のギア比に一番近いギア（たすき掛けは除く・フロント変速はなるべく避ける）
+function gearForDev(devNew, cur){
+  let best = null, score = Infinity;
+  for (const g of combos()) {
+    if (g.cross) continue;
+    const s = Math.abs(g.dev - devNew) / devNew + (g.ri !== cur.ri ? 0.06 : 0);
+    if (s < score) { score = s; best = g; }
+  }
+  return best;
 }
 function recommendFor(speed, cur, target){
   let best = null, score = Infinity;
@@ -470,7 +503,8 @@ function showWarn(){
 
 // ================= コーチング本体 =================
 let running = false, offSince = null, lastSpoke = 0, lastText = "";
-let lastGearKey = null, gearChangedAt = 0, lastAdvice = null, estPow = null, proLock = null, proGradeRef = null, spdHist = [], flatPow = null;
+let lastGearKey = null, gearChangedAt = 0, lastAdvice = null, proLock = null, spdHist = [];
+let cadHist = [], tqHist = [], tqBase = null, tqSince = null, tqLockUntil = 0;
 
 function coach(now, spd, cad, pow, grade){
   $("vSpd").textContent = spd == null ? "--" : (spd*3.6).toFixed(1);
@@ -487,9 +521,33 @@ function coach(now, spd, cad, pow, grade){
   // 加速度（直近2秒の速度変化）
   if (spd != null) { spdHist.push([now, spd]); while (spdHist.length && now - spdHist[0][0] > 2000) spdHist.shift(); }
   else spdHist = [];
-  const acc = spdHist.length > 2 && now - spdHist[0][0] > 1000 ? (spd - spdHist[0][1]) / ((now - spdHist[0][0])/1000) : 0;
-  const cur = (spd != null && cad != null) ? detectGear(spd, cad) : null;
+  // 速度も直近1.5秒の中央値で均し、加速度は直近2秒の回帰直線の傾きで出す
+  const spdS = median(spdHist.filter(x => now - x[0] <= 1500).map(x => x[1])) ?? spd;
+  let acc = 0;
+  if (spdHist.length > 4 && now - spdHist[0][0] > 1000) {
+    const n = spdHist.length, mt = spdHist.reduce((a,x)=>a+x[0],0)/n, mv = spdHist.reduce((a,x)=>a+x[1],0)/n;
+    let num = 0, den = 0; for (const [t,v] of spdHist) { num += (t-mt)*(v-mv); den += (t-mt)**2; }
+    if (den > 0) acc = num/den*1000;
+  }
+  const accUse = Math.abs(acc) > 0.3 ? acc : 0; // 小さな揺れは無視
+  const cur = (spd != null && cad != null) ? detectGear(now, spd, cad) : null;
   $("vGear").textContent = gearKey(cur);
+  // 判定に使うケイデンスは直近1秒の中央値（表示は生の値）
+  if (cad != null && cad > 0) { cadHist.push([now, cad]); while (cadHist.length && now - cadHist[0][0] > 1500) cadHist.shift(); }
+  else cadHist = [];
+  const cadS = median(cadHist.filter(x => now - x[0] <= 1000).map(x => x[1])) ?? cad;
+  // ケイデンスの変化の勢い（rpm/秒、直近1.5秒の回帰直線の傾き）
+  let cadSlope = null;
+  if (cadHist.length >= 4 && now - cadHist[0][0] > 1000) {
+    const n = cadHist.length, mt = cadHist.reduce((a,x)=>a+x[0],0)/n, mc = cadHist.reduce((a,x)=>a+x[1],0)/n;
+    let num = 0, den = 0; for (const [t,c] of cadHist) { num += (t-mt)*(c-mc); den += (t-mt)**2; }
+    if (den > 0) cadSlope = num/den*1000;
+  }
+  // 踏む力（パワー÷ケイデンス）：直近1.2秒の平均
+  const tq = (pow != null && cad != null && cad > 30) ? pow / cad : null;
+  if (tq != null) { tqHist.push([now, tq]); while (tqHist.length && now - tqHist[0][0] > 1200) tqHist.shift(); }
+  else tqHist = [];
+  const tqNow = tqHist.length >= 3 ? tqHist.reduce((a,x)=>a+x[1],0)/tqHist.length : null;
 
   if (!cur) {
     zone.style.background = "var(--idle)"; $("vRec").textContent = "--"; sub.textContent = "";
@@ -508,45 +566,50 @@ function coach(now, spd, cad, pow, grade){
   }
   const settling = now - gearChangedAt < 2000;
 
-  const diff = cad - target;
+  const diff = cadS - target;
   const status = Math.abs(diff) <= cfg.tol ? "ok" : (diff < 0 ? "heavy" : "light");
 
-  // パワーメーターがないときは、勾配が一定の区間の速度からパワーを推定しておく
-  if (pow == null && spd > 3 && grade != null && cad > 30 && (gd == null || Math.abs(gd) < 0.8)) {
-    const pe = Math.max(0, modelPower(spd, grade));
-    estPow = estPow == null ? pe : estPow*0.92 + pe*0.08;
-  }
-  const powNow = pow != null ? pow : estPow;
-  // 平坦路でふだん出しているパワーを覚えておく（下りで脚を止めていた後の予測に使う）
-  if (powNow != null && powNow > 50 && grade != null && Math.abs(grade) < 2) flatPow = flatPow == null ? powNow : flatPow*0.97 + powNow*0.03;
-  // きつくなる方向の変化では、少なくともふだんのパワーは出すと見込む
-  const powUse = powNow != null && gd != null && gd > 0 && flatPow != null ? Math.max(powNow, flatPow) : powNow;
-
-  // ① 先読み：勾配が変わった → 今のパワーで落ち着く速度に合うギアをまとめて指示
+  // ① 先読み：踏む力が急に変わった瞬間に、必要なギアをまとめて指示
+  //    坂や向かい風に入ると、速度が落ちるより先に「踏む力」が上がる。
+  //    同じ踏む力に戻すには ギア比 × (前の力 ÷ 今の力) にすればよい。
   let advice = null;
-  // 同じ勾配変化に対して先読みは1回だけ
-  const newSlope = proGradeRef == null || (grade != null && Math.abs(grade - proGradeRef) >= 1.5);
-  if (cfg.proactive && !settling && newSlope && powUse != null && powUse > 60 && grade != null && gd != null && Math.abs(gd) >= 1.5) {
-    const vp = solveSpeed(powUse, grade);
-    if (Math.abs(vp - spd) / spd > 0.12) {
-      const predCad = vp / cur.dev * 60;
-      if (Math.abs(predCad - target) > cfg.tol) {
-        const rec = recommendFor(vp, cur, target);
-        if (rec && gearKey(rec) !== key) {
-          const head = gd > 0 ? (grade >= 2 ? "登ります" : "減速します") : (grade <= -2 ? "下ります" : "ゆるみます");
-          advice = { rec, vp, text: `${head}、${phrase(cur, rec)}`, show: phrase(cur, rec), pro: true,
+  if (cfg.proactive && !settling && now > tqLockUntil) {
+    if (tqNow != null && tqBase != null) {
+      const ratio = tqNow / tqBase;
+      const harder = ratio > 1.3 && ((cadSlope != null && cadSlope < -2) || acc < -0.2);   // 踏む力↑ かつ 回転か速度が落ちている
+      const easier = ratio < 0.72 && ((cadSlope != null && cadSlope > 2) || acc > 0.3);    // 踏む力↓ かつ 回転か速度が上がっている
+      if (harder || easier) { if (!tqSince) tqSince = now; } else tqSince = null;
+      if (tqSince && now - tqSince >= 600) {
+        // 一度に変えすぎないよう、変化の見込みは ±約50% までに抑える
+        const rec = gearForDev(cur.dev / Math.min(1.55, Math.max(0.65, ratio)), cur);
+        if (gearKey(rec) !== key) {
+          const head = harder ? "負荷アップ" : "負荷ダウン";
+          advice = { rec, text: `${head}、${phrase(cur, rec)}`, show: phrase(cur, rec), pro: true,
+                     heavy: rec.dev < cur.dev, label: `${head}（先読み）` };
+        }
+      }
+    } else if (tqNow == null && cadSlope != null && Math.abs(cadSlope) >= 4) {
+      // パワーメーターなし：ケイデンスの落ち方（上がり方）から2秒後を予測
+      const cadPred = cadS + cadSlope * 2;
+      if (Math.abs(cadS - target) <= cfg.tol + 3 && Math.abs(cadPred - target) > cfg.tol) {
+        const rec = recommendFor(spdS * Math.max(0.5, cadPred) / cadS, cur, target);
+        if (gearKey(rec) !== key) {
+          const head = cadSlope < 0 ? "回転ダウン" : "回転アップ";
+          advice = { rec, text: `${head}、${phrase(cur, rec)}`, show: phrase(cur, rec), pro: true,
                      heavy: rec.dev < cur.dev, label: `${head}（先読み）` };
         }
       }
     }
   }
-  // 先読みで変速した直後は、速度が落ち着く（加減速がほぼ止まる）まで逆向きの指示を出さない
-  if (proLock && (now > proLock.until || Math.abs(spd - proLock.vp) / proLock.vp < 0.1 ||
-                  (now - proLock.at > 6000 && Math.abs(acc) < 0.05))) proLock = null;
+  // ふだんの踏む力を覚えておく（急な変化が起きていないときだけ、約5秒かけてならす）
+  if (tqNow != null && !tqSince && !settling && now > tqLockUntil) tqBase = tqBase == null ? tqNow : tqBase*0.95 + tqNow*0.05;
+  // （先読みで指示したあとは基準をリセットし、変速後の踏む力を新しい基準にする＝同じ変化で二重に指示しない）
+  // 先読みで変速した直後は、加減速が落ち着くまで逆向きの指示を出さない
+  if (proLock && (now > proLock.until || (now - proLock.at > 3000 && Math.abs(acc) < 0.08))) proLock = null;
   // ② 通常：今のケイデンスが目標から外れている
   //    加速・減速中は約3秒後の速度を見込んでギアを選ぶ（行き過ぎ防止）
   if (!advice && status !== "ok") {
-    const vRef = Math.min(spd*1.4, Math.max(spd*0.6, spd + acc*3));
+    const vRef = Math.min(spdS*1.4, Math.max(spdS*0.6, spdS + accUse*3));
     const rec = recommendFor(vRef, cur, target);
     if (gearKey(rec) === key) {
       zone.style.background = diff < 0 ? "var(--heavy)" : "var(--light)";
@@ -582,7 +645,7 @@ function coach(now, spd, cad, pow, grade){
   if (running && !settling && held && now - lastSpoke > gap) {
     speak(advice.text); lastSpoke = now; lastText = advice.text; lastAdvice = advice;
     if (sim) simHear(advice.rec, now);
-    if (advice.pro) { proLock = { at: now, until: now + 20000, vp: advice.vp, lighter: advice.rec.dev < cur.dev }; proGradeRef = grade; }
+    if (advice.pro) { proLock = { at: now, until: now + 8000, lighter: advice.rec.dev < cur.dev }; tqLockUntil = now + 5000; tqSince = null; tqBase = null; }
     if (ride) ride.cues.push([Math.round(ride.elapsed), advice.text, key, gearKey(advice.rec), advice.pro ? "pro" : "react"]);
   }
   return { status, cur, target };
@@ -722,7 +785,8 @@ function setRunning(on){
 }
 $("bStart").onclick = () => {
   if (!running) {
-    ride = newRide(); lastTickAt = null; lastSampleAt = 0; lastSpoke = 0; lastText = ""; lastGearKey = null; proLock = null; proGradeRef = null;
+    ride = newRide(); lastTickAt = null; lastSampleAt = 0; lastSpoke = 0; lastText = ""; lastGearKey = null; proLock = null;
+    stableGear = null; candGear = null; devHist = []; tqBase = null; tqSince = null; tqLockUntil = 0;
     $("vDist").textContent = "0.00";
     setRunning(true); startGps(); keepAwake();
     speak("ギアコーチ、スタート", true);
@@ -806,8 +870,8 @@ try { const left = localStorage.getItem(CUR_KEY); if (left) { const r = JSON.par
 const embedded = (() => { try { return window.self !== window.top; } catch(e) { return true; } })();
 if (embedded || location.hash === "#demo") {
   $("demoBanner").style.display = "block";
-  document.querySelectorAll("details").forEach(d => { if (d.querySelector("#bSim")) d.open = true; });
-} else if (!navigator.bluetooth) showWarn();
+}
+if (!navigator.bluetooth) showWarn();
 renderHist();
 $("advice").textContent = "停止中";
 </script>
