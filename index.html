@@ -43,7 +43,13 @@
   .ride .t { font-weight:700; margin-bottom:4px; }
   .ride .row button { font-size:13px; padding:8px; }
   body.riding .setup { display:none; }
-  #bStart.stop { background:#111; color:#fff; border:2px solid #fff; }
+  .rideOnly { display:none; }
+  body.riding .rideOnly { display:flex; }
+  #bStop { background:#111; color:#fff; border:2px solid #fff; }
+  .step { background:rgba(0,0,0,.3); border-radius:12px; padding:10px 12px; margin-bottom:8px; }
+  .step .sh { font-weight:800; font-size:16px; margin-bottom:6px; }
+  .step .row > button { min-width:0; padding:12px 6px; }
+  button.done { background:rgba(255,255,255,.92); color:#111; }
 </style>
 </head>
 <body>
@@ -59,6 +65,49 @@
   <div class="warn" id="warn"></div>
   <div class="warn" id="warnHidden">画面を消すと音声が止まります。走行中はこの画面を表示したままにしてください。</div>
 
+  <div class="setup">
+    <div class="step">
+      <div class="sh">① センサーをつなぐ</div>
+      <div class="row">
+        <button class="ghost" id="bPow">パワー</button>
+        <button class="ghost" id="bCad">ケイデンス</button>
+        <button class="ghost" id="bSpd">速度</button>
+      </div>
+      <div class="note" style="margin-top:6px">使っているものだけタップ。ケイデンスと速度が一体のセンサーは、どちらか片方で両方取れます。</div>
+    </div>
+    <div class="step">
+      <div class="sh">② ギア構成</div>
+      <label>クランク（歯数） <input type="text" id="sRings" inputmode="numeric" style="width:150px" placeholder="50-34"></label>
+      <div class="note">例：50-34、52-36、53-39、フロントシングルなら 42、トリプルなら 50-39-30</div>
+      <label>スプロケットのプリセット
+        <select id="sCasPreset" style="width:150px">
+          <option value="">選んでください</option>
+          <option value="11-12-13-14-15-16-17-19-21-24-27-30">12速 11-30</option>
+          <option value="11-12-13-14-15-16-17-19-21-23-25-28">12速 11-28</option>
+          <option value="11-12-13-14-16-18-20-22-24-27-30-34">12速 11-34</option>
+          <option value="11-12-13-14-15-17-19-21-24-27-30">11速 11-30</option>
+          <option value="11-12-13-14-15-17-19-21-23-25-28">11速 11-28</option>
+          <option value="11-12-13-14-16-18-20-22-25-28-32">11速 11-32</option>
+          <option value="11-13-15-17-19-21-23-25-27-30-34">11速 11-34</option>
+          <option value="10-11-12-13-14-15-17-19-21-24-28-33">12速 10-33（SRAM）</option>
+          <option value="10-11-12-13-14-15-17-19-21-24-28-36">12速 10-36（SRAM）</option>
+          <option value="11-12-13-14-15-17-19-21-24-28">10速 11-28</option>
+        </select></label>
+      <label style="flex-direction:column;align-items:stretch;gap:4px">スプロケット（歯数） <input type="text" id="sCogs" style="width:100%" placeholder="11-12-13-..."></label>
+      <div class="note">小さい順に全部の歯数を「-」区切りで。プリセットにない場合は直接入力してください。</div>
+      <div class="note" id="gearInfo"></div>
+      <label>タイヤ周長 mm <input type="number" id="sCirc" min="1900" max="2400"></label>
+      <div class="note">700×25C≒2105、28C≒2136、32C≒2155</div>
+    </div>
+    <div class="step">
+      <div class="sh">③ スタート</div>
+      <div class="row">
+        <button id="bStart" style="flex:2">▶ スタート</button>
+        <button class="ghost" id="bTest">音声テスト</button>
+      </div>
+    </div>
+  </div>
+
   <div id="advice">準備中</div>
   <div id="sub"></div>
 
@@ -72,23 +121,16 @@
     <div class="cell"><div class="v" id="vGrade">--</div><div class="l">勾配 %</div></div>
   </div>
 
-  <div class="row"><button id="bStart">▶ スタート</button></div>
+  <div class="row rideOnly"><button id="bStop">■ ストップ</button></div>
   <div class="row" id="ringBtns"></div>
 
   <div class="setup">
     <div class="row" style="margin-bottom:8px">
-      <button class="ghost" id="bPow">パワーメーター</button>
-      <button class="ghost" id="bCad">ケイデンスセンサー</button>
-      <button class="ghost" id="bSpd">速度センサー</button>
-    </div>
-    <div class="note">タップして接続。ケイデンスと速度が一体のセンサーは、どちらか片方のボタンで両方取れます。速度センサーを使うときは「タイヤ周長」を正しく設定してください。</div>
-    <div class="row" style="margin-bottom:8px">
-      <button class="ghost" id="bTest">音声テスト</button>
       <button class="ghost" id="bInstall" style="display:none">ホーム画面に追加</button>
     </div>
 
     <details>
-      <summary>設定</summary>
+      <summary>詳細設定</summary>
       <label>平地の目標ケイデンス <input type="number" id="sTarget" min="60" max="120"></label>
       <label>登りの目標ケイデンス <input type="number" id="sClimbTarget" min="55" max="110"></label>
       <label>「登り」とみなす勾配 % <input type="number" id="sClimbGrade" min="1" max="10" step="0.5"></label>
@@ -98,27 +140,8 @@
       <label>先読み指示 <select id="sPro"><option value="1">オン</option><option value="0">オフ</option></select></label>
       <div class="note">坂や向かい風で踏む力（パワー÷ケイデンス）が急に変わった瞬間に、必要な段数をまとめて伝えます。パワーメーターがない場合は、ケイデンスの落ち方から2秒後を予測します。</div>
       <label>体重＋車体 kg <input type="number" id="sMass" min="40" max="150"></label>
-      <label>クランク（歯数） <input type="text" id="sRings" inputmode="numeric" style="width:150px" placeholder="50-34"></label>
-      <div class="note">例：50-34、52-36、53-39、フロントシングルなら 42、トリプルなら 50-39-30</div>
-      <label>スプロケットのプリセット
-        <select id="sCasPreset" style="width:170px">
-          <option value="">選んでください</option>
-          <option value="11-12-13-14-15-16-17-19-21-24-27-30">12速 11-30</option>
-          <option value="11-12-13-14-15-16-17-19-21-23-25-28">12速 11-28</option>
-          <option value="11-12-13-14-16-18-20-22-24-27-30-34">12速 11-34</option>
-          <option value="11-12-13-14-15-17-19-21-24-27-30">11速 11-30</option>
-          <option value="11-12-13-14-15-17-19-21-23-25-28">11速 11-28</option>
-          <option value="11-12-13-14-16-18-20-22-25-28-32">11速 11-32</option>
-          <option value="11-13-15-17-19-21-23-25-27-30-34">11速 11-34</option>
-          <option value="10-11-12-13-14-15-17-19-21-24-28-33">12速 10-33（SRAM）</option>
-          <option value="10-11-12-13-14-15-17-19-21-24-28-36">12速 10-36（SRAM）</option>
-          <option value="11-12-13-14-15-17-19-21-24-28">10速 11-28</option>
-        </select></label>
-      <label>スプロケット（歯数） <input type="text" id="sCogs" style="width:100%;max-width:260px" placeholder="11-12-13-..."></label>
-      <div class="note">小さい順に全部の歯数を「-」区切りで。プリセットにない場合は直接入力してください。</div>
-      <div class="note" id="gearInfo"></div>
-      <label>タイヤ周長 mm <input type="number" id="sCirc" min="1900" max="2400"></label>
-      <div class="note">700×25C≒2105、28C≒2136、32C≒2155</div>
+      <label>順調コールの間隔 <select id="sOkEvery"><option value="0">なし</option><option value="30">30秒</option><option value="60">60秒</option><option value="120">2分</option></select></label>
+      <div class="note">指示がなく目標内で走れている間、この間隔で「順調」と回転数を伝えます。</div>
       <label>音声 <select id="sVoice"><option value="1">オン</option><option value="0">オフ</option></select></label>
       <label>話す速さ <input type="number" id="sRate" min="0.8" max="2" step="0.1"></label>
     </details>
@@ -151,7 +174,7 @@ const OLD_CASSETTES = {
   "11s": [11,12,13,14,15,17,19,21,24,27,30]
 };
 const cfg = { target:90, climbTarget:80, climbGrade:4, tol:7, hold:1, cooldown:5, proactive:true,
-              mass:80, rings:[50,34], cogs:OLD_CASSETTES["12s"], circ:2105, voice:true, rate:1.2 };
+              mass:80, okEvery:60, rings:[50,34], cogs:OLD_CASSETTES["12s"], circ:2105, voice:true, rate:1.2 };
 try { const s = localStorage.getItem("gearcoach"); if (s) Object.assign(cfg, JSON.parse(s)); } catch(e) {}
 // 旧バージョンの設定（11速/12速の選択）を引き継ぐ
 if (cfg.cassette && OLD_CASSETTES[cfg.cassette] && !cfg.cogsSet) { cfg.cogs = OLD_CASSETTES[cfg.cassette]; }
@@ -320,6 +343,8 @@ async function connectBle(kind){
       c.addEventListener("characteristicvaluechanged", e => parse(e.target.value));
       await c.startNotifications();
       chip.classList.add("on"); log(`${dev.name || kind} 接続`);
+      const btn = { power: $("bPow"), cad: $("bCad"), spd: $("bSpd") }[kind];
+      btn.classList.add("done"); if (!btn.textContent.startsWith("✓")) btn.textContent = "✓ " + btn.textContent;
     };
     dev.addEventListener("gattserverdisconnected", () => {
       chip.classList.remove("on");
@@ -483,6 +508,7 @@ if (window.speechSynthesis) { pickVoice(); speechSynthesis.onvoiceschanged = pic
 function speak(text, force){
   if ((!cfg.voice && !force) || !window.speechSynthesis) return;
   speechSynthesis.cancel(); // 古い指示は捨てて最新だけ話す
+  lastVoiceAt = performance.now();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "ja-JP"; u.rate = cfg.rate; if (jaVoice) u.voice = jaVoice;
   speechSynthesis.speak(u);
@@ -643,7 +669,7 @@ function coach(now, spd, cad, pow, grade){
   const gap = (advice.pro && advice.text !== lastText) || gearChangedAt > lastSpoke ? 1500
             : (advice.text === lastText ? 2 : 1) * cfg.cooldown * 1000;
   if (running && !settling && held && now - lastSpoke > gap) {
-    speak(advice.text); lastSpoke = now; lastText = advice.text; lastAdvice = advice;
+    speak(advice.text); lastSpoke = now; lastText = advice.text; lastAdvice = advice; pendingOk = true;
     if (sim) simHear(advice.rec, now);
     if (advice.pro) { proLock = { at: now, until: now + 8000, lighter: advice.rec.dev < cur.dev }; tqLockUntil = now + 5000; tqSince = null; tqBase = null; }
     if (ride) ride.cues.push([Math.round(ride.elapsed), advice.text, key, gearKey(advice.rec), advice.pro ? "pro" : "react"]);
@@ -762,12 +788,44 @@ function renderHist(){
 }
 
 // ================= ループ =================
+// ================= 正常かどうかを声で知らせる =================
+let lastVoiceAt = 0, pendingOk = false, okSince = null;
+let dataLost = null, lostSince = null, lastLostSay = 0, haveSpd = false, haveCad = false;
+function voiceStatus(now, spd, cad, r){
+  if (!running) { okSince = null; return; }
+  if (spd != null) haveSpd = true;
+  if (cad != null) haveCad = true;
+
+  // ③ データが止まったら知らせる（一度でも受け取れていたものが5秒以上来ない）
+  let lost = null;
+  if (haveSpd && spd == null) lost = "速度";
+  else if (haveCad && cad == null && spd != null && spd > 3) lost = "ケイデンス"; // 信号待ちなどで止まっているときは除く
+  if (lost) {
+    if (lostSince == null) lostSince = now;
+    if (now - lostSince >= 5000 && (dataLost !== lost || now - lastLostSay > 30000)) {
+      speak(`${lost}が取れていません`); dataLost = lost; lastLostSay = now; log(`${lost}のデータが止まっています`);
+    }
+    return;
+  }
+  lostSince = null;
+  if (dataLost) { speak(`${dataLost}、復帰しました`); log(`${dataLost}のデータが復帰`); dataLost = null; return; }
+
+  if (r.status !== "ok") { okSince = null; return; }
+  if (okSince == null) okSince = now;
+  // ① 指示のあと、目標の範囲に1.5秒おさまったら「OK」
+  if (pendingOk && gearChangedAt > lastSpoke && now - Math.max(okSince, gearChangedAt) >= 1500) { speak("OK"); pendingOk = false; return; }
+  // ② 指示がない間も、決めた間隔で「順調」と回転数を伝える
+  if (cfg.okEvery > 0 && now - lastVoiceAt >= cfg.okEvery * 1000 && now - okSince >= 3000 && cad != null) {
+    speak(`順調、${Math.round(cad)}回転`);
+  }
+}
+
 function tick(){
   const now = performance.now();
   simStep(now);
   const spd = getSpeed(now), cad = getCad(now), pow = getPower(now), grade = getGrade(now);
   let r = { status:"idle", cur:null, target:cfg.target };
-  try { r = coach(now, spd, cad, pow, grade); }
+  try { r = coach(now, spd, cad, pow, grade); voiceStatus(now, spd, cad, r); }
   catch(e) { log("エラー: " + e.message); }
   finally { record(now, spd, cad, pow, grade, r.cur, r.status, r.target); }
 }
@@ -778,26 +836,28 @@ let stopArmed = false;
 function setRunning(on){
   running = on;
   document.body.classList.toggle("riding", on);
-  $("bStart").textContent = on ? "■ ストップ" : "▶ スタート";
-  $("bStart").classList.toggle("stop", on);
   $("cRun").textContent = on ? "記録中" : "停止中";
   $("cRun").classList.toggle("on", on);
 }
 $("bStart").onclick = () => {
   if (!running) {
+    lastVoiceAt = performance.now(); pendingOk = false; dataLost = null; haveSpd = false; haveCad = false;
     ride = newRide(); lastTickAt = null; lastSampleAt = 0; lastSpoke = 0; lastText = ""; lastGearKey = null; proLock = null;
-    stableGear = null; candGear = null; devHist = []; tqBase = null; tqSince = null; tqLockUntil = 0;
+    stableGear = null; candGear = null; devHist = []; tqBase = null; tqSince = null; tqLockUntil = performance.now() + 8000;
     $("vDist").textContent = "0.00";
     setRunning(true); startGps(); keepAwake();
     speak("ギアコーチ、スタート", true);
-    return;
   }
+};
+$("bStop").onclick = () => {
+  if (!running) return;
   // 誤操作防止：2回押しで終了
   if (!stopArmed) {
-    stopArmed = true; $("bStart").textContent = "もう一度押すと終了";
-    setTimeout(() => { stopArmed = false; if (running) $("bStart").textContent = "■ ストップ"; }, 3000);
+    stopArmed = true; $("bStop").textContent = "もう一度押すと終了";
+    setTimeout(() => { stopArmed = false; $("bStop").textContent = "■ ストップ"; }, 3000);
     return;
   }
+  $("bStop").textContent = "■ ストップ";
   stopArmed = false; setRunning(false);
   if (sim) simStop();
   try { wakeLock && wakeLock.release(); } catch(e) {}
@@ -853,7 +913,7 @@ const yes = v => v === "1", yn = b => b ? "1" : "0";
 bind("sTarget", "target", Number); bind("sClimbTarget", "climbTarget", Number); bind("sClimbGrade", "climbGrade", Number);
 bind("sTol", "tol", Number); bind("sHold", "hold", Number); bind("sCool", "cooldown", Number);
 bind("sPro", "proactive", yes, yn); bind("sMass", "mass", Number);
-bind("sCirc", "circ", Number); $("sCirc").addEventListener("change", gearInfo); bind("sVoice", "voice", yes, yn); bind("sRate", "rate", Number);
+bind("sCirc", "circ", Number); $("sCirc").addEventListener("change", gearInfo); bind("sVoice", "voice", yes, yn); bind("sOkEvery", "okEvery", Number); bind("sRate", "rate", Number);
 ["dSpd","dCad","dPow","dGrade"].forEach(id => $(id).oninput = () => $(id+"V").textContent = $(id).value);
 
 // ホーム画面に追加
